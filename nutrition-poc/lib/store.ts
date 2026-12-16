@@ -6,7 +6,10 @@ import { DEFAULT_GOALS, type AnalyzedItem, type Entry, type Goals, type MealType
 
 type DB = { entries: Entry[]; goals: Goals };
 
-const FILE = path.join(process.cwd(), 'data', 'store.json');
+// Vercel 서버리스 환경은 /tmp 외에는 쓰기가 막혀 있다. 그래서 Vercel에서는 /tmp에 저장한다.
+// /tmp는 인스턴스가 바뀌면 비워지므로 Vercel 배포본의 기록은 오래 유지되지 않는다(PoC 한계).
+const DATA_DIR = process.env.VERCEL ? path.join('/tmp', 'nutrition-poc') : path.join(process.cwd(), 'data');
+const FILE = path.join(DATA_DIR, 'store.json');
 
 function read(): DB {
   try {
