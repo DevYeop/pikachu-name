@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AI 식단 관리 PoC</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif; background: #f5f6f8; color: #1d1f24; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; display: grid; gap: 20px; }
+  section { background: #fff; border-radius: 12px; padding: 20px; box-shadow: 0 1px 2px rgba(0,0,0,.06); overflow-x: auto; }
+  h1 { margin: 0; font-size: 22px; }
+  h2 { margin: 0 0 12px; font-size: 17px; }
+  textarea { width: 100%; min-height: 80px; padding: 10px; border: 1px solid #d0d4dc; border-radius: 8px; font: inherit; }
+  button { padding: 8px 14px; border: 0; border-radius: 8px; background: #2f6fed; color: #fff; font: inherit; cursor: pointer; }
+  button.ghost { background: #eceff4; color: #1d1f24; }
+  button.danger { background: #d9534f; }
+  button:disabled { opacity: .5; cursor: default; }
+  input, select { padding: 6px 8px; border: 1px solid #d0d4dc; border-radius: 6px; font: inherit; }
+  input.num { width: 90px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { padding: 8px 6px; border-bottom: 1px solid #eceff4; text-align: left; }
+  th.r, td.r { text-align: right; }
+  .bar { height: 8px; background: #eceff4; border-radius: 4px; overflow: hidden; min-width: 80px; }
+  .bar > div { height: 100%; background: #2f6fed; }
+  .bar > div.over { background: #d9534f; }
+  .badge { font-size: 12px; padding: 2px 6px; border-radius: 4px; background: #eceff4; }
+  .badge.ai { background: #fff3d6; }
+  .badge.unknown { background: #fde2e1; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .between { justify-content: space-between; }
+  .muted { color: #6b7280; font-size: 13px; }
+  .msg { color: #2f6fed; font-size: 14px; }
+  .grid-goals { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+  .grid-goals label { display: grid; gap: 4px; font-size: 13px; color: #4b5563; }
+  .chart { display: flex; align-items: flex-end; gap: 10px; height: 200px; padding-top: 10px; }
+  .chart .col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; font-size: 12px; color: #4b5563; }
+  .chart .col .fill { width: 100%; background: #2f6fed; border-radius: 4px 4px 0 0; min-height: 2px; }
+  .notice { background: #fff8e1; border: 1px solid #f5d27a; border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>AI 식단 관리 PoC</h1>
+
+  <div class="notice">
+    정적 버전입니다. 서버가 없어서 <b>LLM 해석 기능은 빠지고</b>, 규칙 기반 파서만 동작합니다.
+    저장은 <b>이 브라우저의 localStorage</b>에 되며, 다른 기기나 브라우저와 공유되지 않습니다.
+    영양 수치는 PoC용 임시 값입니다.
+  </div>
+
+  <section>
+    <h2>자연어 식단 입력</h2>
+    <textarea id="input" placeholder="예: 아침에 계란 3개, 현미밥 한 공기, 닭가슴살 200g 먹었어."></textarea>
+    <div class="row" style="margin-top:8px">
+      <button id="analyzeBtn">분석</button>
+      <span id="msg" class="msg"></span>
+    </div>
+    <div id="draftArea"></div>
+  </section>
+
+  <section>
+    <div class="row between">
+      <h2 id="dayTitle"></h2>
+      <div class="row">
+        <button class="ghost" id="prevDay">이전 날</button>
+        <button class="ghost" id="nextDay">다음 날</button>
+      </div>
+    </div>
+    <div id="summaryArea"></div>
+  </section>
+
+  <section>
+    <h2>최근 7일 칼로리</h2>
+    <div id="trendArea"></div>
+  </section>
+
+  <section>
+    <h2 id="entriesTitle"></h2>
+    <div id="entriesArea"></div>
+  </section>
+
+  <section>
+    <h2>개인 영양 목표</h2>
+    <div class="grid-goals" id="goalsArea"></div>
+    <div class="row" style="margin-top:12px"><button id="saveGoalsBtn">목표 저장</button></div>
+  </section>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  // ---------- 데이터 ----------
+  // PoC용 임시 값. 실제 서비스에서는 공공 식품영양성분 DB 조회로 교체한다.
+  var FOODS = [
+    { name: '계란', aliases: ['계란', '달걀'], per100g: { kcal: 143, protein: 12.6, carb: 0.7, fat: 9.5, sugar: 0.4, sodium: 140, fiber: 0 }, units: { '개': 50 }, defaultUnit: '개' },
+    { name: '현미밥', aliases: ['현미밥'], per100g: { kcal: 150, protein: 2.6, carb: 32, fat: 1, sugar: 0.4, sodium: 5, fiber: 1.6 }, units: { '공기': 210, '접시': 250, '숟가락': 15 }, defaultUnit: '공기' },
+    { name: '쌀밥', aliases: ['쌀밥', '흰밥'], per100g: { kcal: 130, protein: 2.4, carb: 28.6, fat: 0.3, sugar: 0, sodium: 1, fiber: 0.3 }, units: { '공기': 210, '접시': 250, '숟가락': 15 }, defaultUnit: '공기' },
+    { name: '닭가슴살', aliases: ['닭가슴살'], per100g: { kcal: 133, protein: 30, carb: 0, fat: 1.1, sugar: 0, sodium: 60, fiber: 0 }, units: {}, defaultUnit: 'g' },
+    { name: '제육볶음', aliases: ['제육볶음', '제육'], per100g: { kcal: 200, protein: 14, carb: 8, fat: 13, sugar: 4, sodium: 600, fiber: 1 }, units: { '접시': 300, '인분': 300 }, defaultUnit: '인분' },
+    { name: '바나나', aliases: ['바나나'], per100g: { kcal: 89, protein: 1.1, carb: 23, fat: 0.3, sugar: 12, sodium: 1, fiber: 2.6 }, units: { '개': 110 }, defaultUnit: '개' },
+    { name: '프로틴 쉐이크', aliases: ['프로틴 쉐이크', '프로틴쉐이크', '쉐이크'], per100g: { kcal: 400, protein: 80, carb: 8, fat: 4, sugar: 5, sodium: 300, fiber: 1 }, units: { '스쿱': 30 }, defaultUnit: '스쿱' }
+  ];
+
+  var NUTRIENTS = [
+    { key: 'kcal', label: '칼로리', unit: 'kcal' },
+    { key: 'protein', label: '단백질', unit: 'g' },
+    { key: 'carb', label: '탄수화물', unit: 'g' },
+    { key: 'fat', label: '지방', unit: 'g' },
+    { key: 'sugar', label: '당류', unit: 'g' },
+    { key: 'sodium', label: '나트륨', unit: 'mg' },
+    { key: 'fiber', label: '식이섬유', unit: 'g' }
+  ];
+  var MEAL_TYPES = ['아침', '점심', '저녁', '간식', '기타'];
+  var DEFAULT_GOALS = { kcal: 2200, protein: 160, carb: 255, fat: 60, sugar: 50, sodium: 2000, fiber: 25 };
+  var SOURCE_LABEL = { db: 'DB', ai: 'AI 추정', unknown: '미확인' };
+  var STORAGE_KEY = 'nutrition-poc-v1';
+  var KOREAN_NUM = { '한': 1, '두': 2, '세': 3, '네': 4, '다섯': 5, '여섯': 6, '일곱': 7, '여덟': 8, '아홉': 9, '열': 10 };
+  var UNIT_RE = 'kg|g|개|공기|접시|숟가락|인분|스쿱';
+
+  // ---------- 저장소 (localStorage) ----------
+  function loadDB() {
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch (e) { /* 손상된 데이터는 초기화 */ }
+    return { entries: [], goals: Object.assign({}, DEFAULT_GOALS) };
+  }
+  function saveDB(db) { localStorage.setItem(STORAGE_KEY, JSON.stringify(db)); }
+  function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+
+  // ---------- 영양 계산 ----------
+  function round1(x) { return Math.round(x * 10) / 10; }
+  function emptyNutrients() { return { kcal: 0, protein: 0, carb: 0, fat: 0, sugar: 0, sodium: 0, fiber: 0 }; }
+  function nutrientsFor(food, grams) {
+    var f = grams / 100, out = emptyNutrients();
+    NUTRIENTS.forEach(function (n) { out[n.key] = round1(food.per100g[n.key] * f); });
+    return out;
+  }
+  function sumNutrients(list) {
+    var out = emptyNutrients();
+    list.forEach(function (n) { NUTRIENTS.forEach(function (k) { out[k.key] = round1(out[k.key] + n[k.key]); }); });
+    return out;
+  }
+  function findFood(text) {
+    var best = null, bestLen = 0;
+    FOODS.forEach(function (food) {
+      food.aliases.forEach(function (alias) {
+        if (text.indexOf(alias) !== -1 && alias.length > bestLen) { best = food; bestLen = alias.length; }
+      });
+    });
+    return best;
+  }
+  function toGrams(amount, unit, food) {
+    var u = unit || food.defaultUnit;
+    if (u === 'g') return amount;
+    if (u === 'kg') return amount * 1000;
+    var g = food.units[u];
+    return g === undefined ? null : amount * g;
+  }
+
+  // ---------- 규칙 기반 파서 (서버 버전 lib/analyze.ts 와 같은 규칙) ----------
+  function detectMeal(text) {
+    for (var i = 0; i < MEAL_TYPES.length; i++) {
+      var m = MEAL_TYPES[i];
+      if (m !== '기타' && text.indexOf(m) !== -1) return m;
+    }
+    return null;
+  }
+  function ruleParse(text) {
+    var defaultMeal = detectMeal(text) || '기타';
+    var cleaned = text
+      .replace(/먹었어요?|먹었다|먹었습니다|먹었음|먹었고|먹음/g, ' ')
+      .replace(/(아침|점심|저녁|간식|야식)(에|으로)?/g, ' ');
+    var segments = cleaned
+      .split(/,|，|\.|\s*(?:와|과|그리고|및|하고|랑|이랑)\s+/)
+      .map(function (s) { return s.trim(); })
+      .filter(Boolean);
+    var numWords = Object.keys(KOREAN_NUM).join('|');
+    var numRe = new RegExp('(\\d+(?:\\.\\d+)?)\\s*(' + UNIT_RE + ')?');
+    var wordRe = new RegExp('(' + numWords + ')\\s*(' + UNIT_RE + ')');
+    var stripRe = new RegExp('\\d+(?:\\.\\d+)?\\s*(' + UNIT_RE + ')?|(' + numWords + ')\\s*(' + UNIT_RE + ')', 'g');
+
+    return segments.map(function (seg) {
+      var amount = 1, unit = null;
+      var num = seg.match(numRe);
+      if (num) {
+        amount = parseFloat(num[1]);
+        unit = num[2] || null;
+      } else {
+        var w = seg.match(wordRe);
+        if (w) { amount = KOREAN_NUM[w[1]]; unit = w[2]; }
+      }
+      var food = findFood(seg);
+      var name = food ? food.name : (seg.replace(stripRe, '').trim() || seg);
+      return { name: name, amount: amount, unit: unit, mealType: detectMeal(seg) || defaultMeal };
+    });
+  }
+
+  function analyze(text) {
+    return ruleParse(text).map(function (r) {
+      var food = findFood(r.name);
+      if (food) {
+        var grams = toGrams(r.amount, r.unit, food);
+        if (grams !== null) {
+          return { name: food.name, amount: r.amount, unit: r.unit || food.defaultUnit, grams: grams,
+            mealType: r.mealType, nutrients: nutrientsFor(food, grams), source: 'db' };
+        }
+      }
+      return { name: r.name, amount: r.amount, unit: r.unit, grams: null, mealType: r.mealType,
+        nutrients: emptyNutrients(), source: 'unknown' };
+    });
+  }
+
+  // ---------- 날짜 ----------
+  function todayKST() {
+    return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
+  }
+  function shiftDate(date, days) {
+    var d = new Date(date + 'T00:00:00Z');
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  }
+
+  // ---------- 상태 ----------
+  var state = { date: todayKST(), draft: [] };
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function setMsg(text) { document.getElementById('msg').textContent = text || ''; }
+
+  // ---------- 렌더링 ----------
+  function renderDraft() {
+    var area = document.getElementById('draftArea');
+    if (!state.draft.length) { area.innerHTML = ''; return; }
+    var rows = state.draft.map(function (it, i) {
+      var gramsCell = it.grams !== null
+        ? '<input class="num" type="number" data-act="grams" data-i="' + i + '" value="' + it.grams + '">'
+        : '-';
+      var mealOpts = MEAL_TYPES.map(function (m) {
+        return '<option' + (m === it.mealType ? ' selected' : '') + '>' + m + '</option>';
+      }).join('');
+      return '<tr>' +
+        '<td>' + esc(it.name) + '</td>' +
+        '<td>' + it.amount + ' ' + esc(it.unit || '') + '</td>' +
+        '<td>' + gramsCell + '</td>' +
+        '<td><select data-act="meal" data-i="' + i + '">' + mealOpts + '</select></td>' +
+        '<td class="r">' + Math.round(it.nutrients.kcal) + '</td>' +
+        '<td><span class="badge ' + it.source + '">' + SOURCE_LABEL[it.source] + '</span></td>' +
+        '<td><button class="ghost" data-act="exclude" data-i="' + i + '">제외</button></td>' +
+        '</tr>';
+    }).join('');
+    var total = Math.round(state.draft.reduce(function (s, it) { return s + it.nutrients.kcal; }, 0));
+    area.innerHTML =
+      '<h2 style="margin-top:20px">분석 결과 확인 · 수정</h2>' +
+      '<table><thead><tr><th>음식</th><th>섭취량</th><th>그램</th><th>식사</th><th class="r">kcal</th><th>출처</th><th></th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table>' +
+      '<div class="row" style="margin-top:12px">' +
+      '<span class="muted">합계 ' + total + ' kcal · 저장 날짜 ' + state.date + '</span>' +
+      '<button id="saveDraftBtn">확인하고 저장</button>' +
+      '<button class="ghost" id="cancelDraftBtn">취소</button></div>';
+  }
+
+  function renderDay() {
+    var db = loadDB();
+    var goals = db.goals;
+    var entries = db.entries.filter(function (e) { return e.date === state.date; });
+    var total = sumNutrients(entries.map(function (e) { return e.nutrients; }));
+
+    document.getElementById('dayTitle').textContent = state.date + ' 영양 섭취 현황';
+    document.getElementById('entriesTitle').textContent = state.date + ' 식단 기록';
+
+    var rows = NUTRIENTS.map(function (n) {
+      var goal = goals[n.key];
+      var t = total[n.key];
+      var pct = goal > 0 ? Math.round((t / goal) * 100) : 0;
+      var remaining = Math.max(0, Math.round((goal - t) * 10) / 10);
+      return '<tr><td>' + n.label + '</td>' +
+        '<td class="r">' + t + ' ' + n.unit + '</td>' +
+        '<td class="r">' + goal + ' ' + n.unit + '</td>' +
+        '<td><div class="row"><div class="bar" style="flex:1"><div class="' + (pct > 100 ? 'over' : '') + '" style="width:' + Math.min(pct, 100) + '%"></div></div><span>' + pct + '%</span></div></td>' +
+        '<td class="r">' + remaining + ' ' + n.unit + '</td></tr>';
+    }).join('');
+    document.getElementById('summaryArea').innerHTML =
+      '<table><thead><tr><th>항목</th><th class="r">섭취량</th><th class="r">목표</th><th>달성률</th><th class="r">잔여량</th></tr></thead><tbody>' + rows + '</tbody></table>';
+
+    renderEntries(entries);
+    renderTrend(db.entries, state.date);
+  }
+
+  function renderEntries(entries) {
+    var area = document.getElementById('entriesArea');
+    if (!entries.length) { area.innerHTML = '<p class="muted">아직 기록이 없습니다.</p>'; return; }
+    var rows = entries.map(function (e) {
+      var mealOpts = MEAL_TYPES.map(function (m) {
+        return '<option' + (m === e.mealType ? ' selected' : '') + '>' + m + '</option>';
+      }).join('');
+      var gramsCell = e.source === 'db'
+        ? '<input class="num" type="number" data-act="entry-grams" data-id="' + e.id + '" value="' + e.grams + '">'
+        : '-';
+      return '<tr>' +
+        '<td><select data-act="entry-meal" data-id="' + e.id + '">' + mealOpts + '</select></td>' +
+        '<td>' + esc(e.name) + ' <span class="badge ' + e.source + '">' + SOURCE_LABEL[e.source] + '</span></td>' +
+        '<td>' + gramsCell + '</td>' +
+        '<td class="r">' + Math.round(e.nutrients.kcal) + '</td>' +
+        '<td><button class="danger" data-act="entry-del" data-id="' + e.id + '">삭제</button></td></tr>';
+    }).join('');
+    area.innerHTML = '<table><thead><tr><th>식사</th><th>음식</th><th>그램</th><th class="r">kcal</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+  }
+
+  function renderTrend(allEntries, endDate) {
+    var from = shiftDate(endDate, -6);
+    var days = [];
+    for (var i = 0; i < 7; i++) {
+      var date = shiftDate(from, i);
+      var kcal = allEntries
+        .filter(function (e) { return e.date === date; })
+        .reduce(function (s, e) { return s + e.nutrients.kcal; }, 0);
+      days.push({ date: date, label: date.slice(5), kcal: Math.round(kcal) });
+    }
+    var max = Math.max.apply(null, days.map(function (d) { return d.kcal; }).concat([1]));
+    var cols = days.map(function (d) {
+      var h = Math.round((d.kcal / max) * 100);
+      return '<div class="col"><div>' + d.kcal + '</div><div class="fill" style="height:' + h + '%"></div><div>' + d.label + '</div></div>';
+    }).join('');
+    document.getElementById('trendArea').innerHTML = '<div class="chart">' + cols + '</div>';
+  }
+
+  function renderGoals() {
+    var goals = loadDB().goals;
+    document.getElementById('goalsArea').innerHTML = NUTRIENTS.map(function (n) {
+      return '<label>' + n.label + ' (' + n.unit + ')<input type="number" id="goal-' + n.key + '" value="' + goals[n.key] + '"></label>';
+    }).join('');
+  }
+
+  function renderAll() { renderDraft(); renderDay(); }
+
+  // ---------- 동작 ----------
+  document.getElementById('analyzeBtn').addEventListener('click', function () {
+    var text = document.getElementById('input').value;
+    if (!text.trim()) return;
+    state.draft = analyze(text);
+    setMsg(state.draft.length ? '' : '음식을 찾지 못했습니다.');
+    renderDraft();
+  });
+
+  document.getElementById('draftArea').addEventListener('input', function (ev) {
+    var el = ev.target;
+    if (el.dataset.act !== 'grams') return;
+    var i = Number(el.dataset.i);
+    var it = state.draft[i];
+    var food = findFood(it.name);
+    var grams = Number(el.value);
+    if (food && isFinite(grams) && grams >= 0) {
+      it.grams = grams;
+      it.nutrients = nutrientsFor(food, grams);
+      it.unit = 'g';
+      it.amount = grams;
+      renderDraft();
+      var again = document.querySelector('[data-act="grams"][data-i="' + i + '"]');
+      if (again) { again.focus(); again.setSelectionRange(String(grams).length, String(grams).length); }
+    }
+  });
+
+  document.getElementById('draftArea').addEventListener('change', function (ev) {
+    var el = ev.target;
+    if (el.dataset.act === 'meal') {
+      state.draft[Number(el.dataset.i)].mealType = el.value;
+    }
+  });
+
+  document.getElementById('draftArea').addEventListener('click', function (ev) {
+    var t = ev.target;
+    if (t.id === 'saveDraftBtn') {
+      var db = loadDB();
+      var now = new Date().toISOString();
+      state.draft.forEach(function (it) {
+        db.entries.push(Object.assign({}, it, { id: uid(), date: state.date, createdAt: now }));
+      });
+      saveDB(db);
+      state.draft = [];
+      document.getElementById('input').value = '';
+      setMsg('저장했습니다.');
+      renderAll();
+    } else if (t.id === 'cancelDraftBtn') {
+      state.draft = [];
+      renderDraft();
+    } else if (t.dataset.act === 'exclude') {
+      state.draft.splice(Number(t.dataset.i), 1);
+      renderDraft();
+    }
+  });
+
+  document.getElementById('entriesArea').addEventListener('change', function (ev) {
+    var el = ev.target;
+    var db = loadDB();
+    var entry = db.entries.find(function (e) { return e.id === el.dataset.id; });
+    if (!entry) return;
+    if (el.dataset.act === 'entry-meal') {
+      entry.mealType = el.value;
+    } else if (el.dataset.act === 'entry-grams') {
+      var food = findFood(entry.name);
+      var grams = Number(el.value);
+      if (!food || !isFinite(grams) || grams < 0) return;
+      entry.grams = grams;
+      entry.amount = grams;
+      entry.unit = 'g';
+      entry.nutrients = nutrientsFor(food, grams);
+    }
+    saveDB(db);
+    renderAll();
+  });
+
+  document.getElementById('entriesArea').addEventListener('click', function (ev) {
+    var t = ev.target;
+    if (t.dataset.act !== 'entry-del') return;
+    var db = loadDB();
+    db.entries = db.entries.filter(function (e) { return e.id !== t.dataset.id; });
+    saveDB(db);
+    renderAll();
+  });
+
+  document.getElementById('prevDay').addEventListener('click', function () { state.date = shiftDate(state.date, -1); renderDay(); });
+  document.getElementById('nextDay').addEventListener('click', function () { state.date = shiftDate(state.date, 1); renderDay(); });
+
+  document.getElementById('saveGoalsBtn').addEventListener('click', function () {
+    var goals = {};
+    for (var i = 0; i < NUTRIENTS.length; i++) {
+      var key = NUTRIENTS[i].key;
+      var v = Number(document.getElementById('goal-' + key).value);
+      if (!isFinite(v) || v < 0) { setMsg(NUTRIENTS[i].label + ' 값이 올바르지 않습니다.'); return; }
+      goals[key] = v;
+    }
+    var db = loadDB();
+    db.goals = goals;
+    saveDB(db);
+    setMsg('목표를 저장했습니다.');
+    renderDay();
+  });
+
+  renderGoals();
+  renderAll();
+})();
+</script>
+</body>
+</html>
